@@ -7,6 +7,9 @@ on:
     paths:
       - '.github/workflows/test.yml'
       - '**/*'
+permissions:
+  contents: read
+
 env:
   CLI_VERSION: "v2024.10.28"
 
