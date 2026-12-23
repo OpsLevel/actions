@@ -1,0 +1,74 @@
+# Required on public repos by an org ruleset. Scans only the commits a PR
+# (or merge queue entry) adds, so existing history doesn't fail every PR.
+name: Gitleaks
+
+on:
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+env:
+  GITLEAKS_VERSION: "8.30.1"
+  GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+
+jobs:
+  gitleaks:
+    name: Scan new commits for secrets
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install gitleaks
+        run: |
+          tarball="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${tarball}"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/gitleaks"
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP/gitleaks" gitleaks
+          echo "$RUNNER_TEMP/gitleaks" >> "$GITHUB_PATH"
+
+      - name: Scan
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run: |
+          git rev-list --count "${BASE_SHA}..${HEAD_SHA}" > /dev/null
+
+          # --remerge-diff (below) silently skips octopus merges.
+          if [ -n "$(git rev-list --min-parents=3 "${BASE_SHA}..${HEAD_SHA}")" ]; then
+            echo "::error::Merges with three or more parents can't be scanned; merge one branch at a time"
+            exit 1
+          fi
+
+          # --remerge-diff scans only what a merge commit itself changed.
+          # Two passes: --text keeps files marked -diff/binary in .gitattributes
+          # from being skipped, but also stops gitleaks unpacking archives.
+          status=0
+          pass=0
+          for diff_opts in "--remerge-diff --text" "--remerge-diff"; do
+            log="$RUNNER_TEMP/gitleaks-$((++pass)).log"
+            gitleaks git . \
+              --log-opts="${diff_opts} ${BASE_SHA}..${HEAD_SHA}" \
+              --max-archive-depth 2 \
+              --redact \
+              --no-banner \
+              --no-color \
+              --verbose \
+              --exit-code 1 \
+              2>&1 | tee "$log" || status=1
+
+            # gitleaks logs git errors and still exits 0 with "no leaks found".
+            if grep -qE '(^|[[:space:]])ERR([[:space:]]|$)' "$log"; then
+              echo "::error::gitleaks hit an error, so the scan may be incomplete"
+              status=1
+            fi
+          done
+          exit "$status"
