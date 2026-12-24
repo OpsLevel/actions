@@ -12,6 +12,9 @@ on:
       GRYPE_INTEGRATION_SECRET:
         required: true
 
+permissions:
+  contents: read
+
 jobs:
   scan-repo-for-vulns:
     runs-on: ubuntu-latest
